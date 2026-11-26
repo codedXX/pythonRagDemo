@@ -49,6 +49,18 @@ def test_markdown_dispatch(pipeline):  # 验证 Markdown 文件进入对应解�
     assert vectors == [[3.0, 4.0]]  # 确认编码结果与子块一起提交给存储。
 
 
+def test_same_named_markdown_sections_keep_distinct_sources(pipeline):  # 验证不同章下的同名小节保留各自的来源。
+    body = "# 安装指南\n\n## 配置\n\n安装正文\n\n# 部署指南\n\n## 配置\n\n部署正文"  # 两个配置小节各有可定位的正文。
+    pipeline.ingest("setup.md", body.encode())  # 通过正常入库入口完成解析与分块。
+    children, parents, _ = pipeline.store.insert_units.call_args.args  # 取得提交给存储的实际父子块。
+    for chapter, passage in [("安装指南", "安装正文"), ("部署指南", "部署正文")]:  # 分别检查两份正文。
+        child = next(unit for unit in children if passage in unit.text)  # 定位本节正文对应的子块。
+        parent = next(unit for unit in parents if unit.parent_id == child.parent_id)  # 找到这个子块关联的父块。
+        assert passage in parent.text  # 父块提供的上下文应包含同一段正文。
+        assert child.breadcrumb == parent.breadcrumb == f"{chapter} > 配置"  # 同名小节依靠完整路径区分。
+        assert child.source_name == parent.source_name == "setup.md"  # 引用来源保留上传文件名。
+
+
 @pytest.mark.parametrize("name", ["doc.pdf", "fake.md"])  # 分别测试真实 PDF 后缀和误用 Markdown 后缀的文件。
 def test_pdf_dispatch(pipeline, name):  # 验证 PDF 内容按页解析并保留出处。
     with pymupdf.open() as pdf:  # 在内存中构造真正的 PDF。
