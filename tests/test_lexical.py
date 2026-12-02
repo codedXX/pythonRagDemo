@@ -189,3 +189,23 @@ def test_fusion_ranks_and_partial_rerank_preserve_unscored_candidates():  # 验�
     result, applied, error = retriever._rerank("query", fused)  # 执行部分重排并取出结果及状态。
     assert applied and error is None  # 确认部分结果仍视为重排成功。
     assert [(c.id, c.rerank_rank) for c in result] == [("b", 0), ("shared", None), ("a", None)]  # 确认有分数的 b 前移，未评分项保留原有相对顺序。
+
+def test_store_statistics_and_zero_matches_are_distinct():  # 检索成功但无候选、确认空库和统计失败有不同结果。
+    from unittest.mock import Mock  # 控制索引和两路召回的输入。
+    from rag_demo.config import RetrievalSettings  # 加载默认检索参数。
+    from rag_demo.retrieval.hybrid import HybridRetriever  # 使用真实检索流程。
+
+    store = Mock(child_name="children")  # 模拟用于判断空库的子块集合。
+    lexical = Mock(size=0)  # 模拟尚无词条的关键词索引。
+    embedder = Mock()  # 提供真实形状的批次向量返回值。
+    embedder.embed_texts.return_value = [[1.0]]  # 模拟为单个问题编码一个向量。
+    retriever = HybridRetriever(RetrievalSettings(), store, embedder, lexical, None)  # 构造被测检索器。
+    store.collection_stats.return_value = {"children": 0}  # 存储成功确认集合为空。
+    assert retriever.retrieve("合同").knowledge_base_empty  # 允许此时提示上传。
+    store.collection_stats.side_effect = RuntimeError("stats unavailable")  # 模拟统计读取中断。
+    with pytest.raises(RuntimeError, match="stats unavailable"):  # 失败必须交给路由。
+        retriever.retrieve("合同")  # 索引为空时需要查证存储状态。
+    lexical.size = 1  # 现有索引有内容，召回却无结果。
+    lexical.search.return_value = []  # 关键词正常零命中。
+    store.search_children.return_value = []  # 向量检索也正常零命中。
+    assert not retriever.retrieve("无关").knowledge_base_empty  # 零命中不应报告空库。

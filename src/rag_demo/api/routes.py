@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse  # 从 fastapi.responses 导入�
 
 from rag_demo.api.services import Services, iter_sse  # 从 rag_demo.api.services 引入本模块使用的类型和工具。
 from rag_demo.errors import ProviderError  # 从 rag_demo.errors 导入供应商异常。
-from rag_demo.generation.answer import NO_CONTEXT_ANSWER, describe_generation_error  # 从 rag_demo.generation.answer 引入本模块使用的类型和工具。
+from rag_demo.generation.answer import describe_generation_error  # 从 rag_demo.generation.answer 引入本模块使用的类型和工具。
 from rag_demo.retrieval.hybrid import Context  # 从 rag_demo.retrieval.hybrid 导入引用上下文。
 
 logger = logging.getLogger(__name__)  # 将日志记录器设为获取当前模块的日志记录器的结果。
@@ -142,7 +142,7 @@ async def chat(request: Request):  # 处理提问，先推送来源，再逐段�
 
     conversation = _to_conversation(services, history)  # 按配置的轮数上限将客户端历史恢复为对话对象。
 
-    def stream():  # 定义数据流的处理逻辑。
+    def stream_documents():  # 仅文档请求执行改写、检索和来源推送。
         yield _sse("status", {"stage": "rewriting"})  # 通知客户端进入问题改写阶段。
 
         query, rewritten = services.answerer.rewrite(question, conversation)  # 取得实际检索用问题及是否改写的标记。
@@ -176,14 +176,13 @@ async def chat(request: Request):  # 处理提问，先推送来源，再逐段�
         if debug:  # 当调试开关有效时进入此分支。
             yield _sse("debug", _diagnostics(outcome))  # 向请求了调试信息的客户端推送各阶段候选。
 
-        if not outcome.contexts:  # 当上下文列表为空或未启用时进入此分支。
-            yield _sse("token", {"text": NO_CONTEXT_ANSWER})  # 发送没有可引用内容时的约定回答。
-            yield _sse("done", {"answer": NO_CONTEXT_ANSWER, "empty": True})  # 结束本次回答，并显式标记知识库未命中。
-            return  # 结束当前处理。
+        pieces = services.answerer.stream_answer(question, outcome.contexts, conversation, knowledge_base_empty=outcome.knowledge_base_empty)  # 依据实际检索状态生成答案或缺少证据的提示。
+        yield from stream_tokens(pieces, empty=not outcome.contexts)  # 沿用文档问答的空结果标记。
 
+    def stream_tokens(pieces, *, empty: bool = False):  # 两条路径共用增量发送和截断处理。
         collected: list[str] = []  # 初始化已输出的回答片段为空列表。
         try:  # 在此捕获后续操作可能产生的异常。
-            for piece in services.answerer.stream_answer(question, outcome.contexts, conversation):  # 将问题、检索上下文及对话历史交给流式回答器。
+            for piece in pieces:  # 转发本轮生成器给出的文本片段。
                 collected.append(piece)  # 记下已交付片段，以便最后还原完整回答。
                 yield _sse("token", {"text": piece})  # 有新文字即推送，减少客户端等待。
         except Exception as error:  # 捕获通用异常。
@@ -194,7 +193,22 @@ async def chat(request: Request):  # 处理提问，先推送来源，再逐段�
             return  # 结束当前处理。
 
         answer = "".join(collected)  # 按到达顺序拼出最终回答。
-        yield _sse("done", {"answer": answer, "truncated": False})  # 向客户端推送“done”事件。
+        done = {"answer": answer, "truncated": False}  # 保存正常结束时的完整回答。
+        if empty:  # 空标记只用于文档检索成功但缺少证据的情况。
+            done["empty"] = True  # 兼容客户端原有空结果处理。
+        yield _sse("done", done)  # 通知客户端结束本轮。
+
+    def stream():  # 在访问任何检索服务之前选择本轮回答路径。
+        try:  # 将分类阶段的供应商错误映射成客户端可读的事件。
+            needs_documents = services.answerer.needs_documents(question, conversation)  # 按原始提问和近期历史判断意图。
+        except ProviderError as error:  # 分类失败时保留生成服务的实际错误原因。
+            yield _sse("error", {"message": describe_generation_error(error)})  # 告知客户端本轮无法开始。
+            return  # 分类失败后停止处理。
+        if needs_documents:  # 依赖私有资料时保留检索和引用。
+            yield from stream_documents()  # 推送文档专用事件及回答。
+            return  # 文档问答完成后结束本轮。
+        yield _sse("sources", {"sources": [], "rerank_applied": False, "rerank_error": None})  # 普通回复没有文档来源。
+        yield from stream_tokens(services.answerer.stream_general(question, conversation))  # 使用原问直接生成多轮回复。
 
     return StreamingResponse(  # 返回流式响应的结果。
         stream(),  # 使用问答事件生成器作为持续输出的响应正文。

@@ -64,14 +64,18 @@ class FakeAnswerer:  # 定义 FakeAnswerer 类型。
         self.failing = failing  # 保存传入的failing。
         self.questions: list[str] = []  # 初始化questions为空列表。
 
+    def needs_documents(self, question, conversation):  # 默认将既有接口用例送入文档检索。
+        return True  # 用例可替换分类器以验证普通聊天。
+
     def rewrite(self, question, conversation):  # 定义改写的处理逻辑。
         if self.rewrite_result:  # 当rewrite_result有效时进入此分支。
             return self.rewrite_result, True  # 返回组合值。
         return question, False  # 返回组合值。
 
-    def stream_answer(self, question, contexts, conversation=None):  # 定义逐段生成回答的处理逻辑。
+    def stream_answer(self, question, contexts, conversation=None, *, knowledge_base_empty=False):  # 定义逐段生成回答的处理逻辑。
         self.questions.append(question)  # 将问题加入questions。
         if self.failing:  # 当failing有效时进入此分支。
+            yield "partial"  # 模拟服务已发送的首段回答。
             raise RuntimeError("generator exploded")  # 向上抛出运行时错误。
         yield from self.pieces  # 向调用方逐项提供片段列表。
 
@@ -224,6 +228,28 @@ class TestHealth:  # 定义 TestHealth 类型。
 
 
 class TestChatStream:  # 定义 TestChatStream 类型。
+    def test_general_chat_skips_retrieval(self, monkeypatch):  # 通过实际回答器检查普通聊天的完整事件序列。
+        from rag_demo.generation.answer import Answerer  # 使用生产路由判断和流式生成入口。
+        from tests.test_answer import FakeGenerator  # 控制上游分类与流式响应。
+
+        generator = FakeGenerator(answer="你好 朋友", rewrite="general")  # 返回普通聊天标签与两个片段。
+        answerer = Answerer(Settings(), generator)  # 保留生产提示词组装。
+        monkeypatch.setattr(answerer, "rewrite", lambda *args: pytest.fail("unexpected rewrite"))  # 普通请求不应发起检索改写。
+        fakes = Fakes(answerer=answerer, retriever=FakeRetriever(error=RuntimeError("offline")))  # 让任何检索调用都会失败。
+        events = _events(_client(fakes).post("/api/chat", json={"question": "你好", "debug": True}))  # 模拟空库首次打开调试的问候。
+        assert [name for name, _ in events] == ["sources", "token", "token", "done"]  # 确认没有检索状态及调试信息。
+        assert events[0][1] == {"sources": [], "rerank_applied": False, "rerank_error": None}  # 客户端可据此隐藏来源区。
+        assert events[-1][1]["answer"].strip() == "你好 朋友" and not fakes.retriever.queries  # 生成中文回复且完全绕过检索。
+
+    def test_invalid_classification_ends_stream(self):  # 分类协议错误应通过 SSE 明确报告。
+        from rag_demo.generation.answer import Answerer  # 使用实际分类校验。
+        from tests.test_answer import FakeGenerator  # 提供不合法的标签。
+
+        fakes = Fakes(answerer=Answerer(Settings(), FakeGenerator(rewrite="invalid")))  # 构造分类故障。
+        events = _events(_client(fakes).post("/api/chat", json={"question": "hello"}))  # 提交有效提问。
+        assert [name for name, _ in events] == ["error"]  # 失败时不发送误导性的来源或回答。
+        assert "intent label" in events[0][1]["message"] and not fakes.retriever.queries  # 消息保留协议诊断。
+
     def test_sources_arrive_before_any_token(self):  # 检索来源应先于回答文本到达。
         """检索来源应先于回答文本到达。"""
         client = _client(Fakes())  # 将客户端设为测试客户端的结果。
@@ -288,8 +314,7 @@ class TestChatStream:  # 定义 TestChatStream 类型。
 
         done = [payload for name, payload in events if name == "done"][0]  # 将完成状态设为从事件集合中提取的各项中对应的项。
         assert done["empty"] is True  # 确认完成状态中的为空为真。
-        # 此时应跳过生成调用。
-        assert fakes.answerer.questions == []  # 确认fakes.answerer.questions等于空列表。
+        assert fakes.answerer.questions == ["anything?"]  # 缺少证据时由文档回答器统一生成状态提示。
 
     def test_mid_stream_failure_is_reported_as_truncated(self):  # 验证流中途失败时标记回答截断。
         fakes = Fakes(answerer=FakeAnswerer(failing=True))  # 将模拟服务设为模拟组件的结果。
@@ -300,6 +325,7 @@ class TestChatStream:  # 定义 TestChatStream 类型。
         errors = [payload for name, payload in events if name == "error"]  # 将errors设为从事件集合中提取的各项。
         assert errors and errors[0]["truncated"] is True  # 确认errors且errors中对应的项中的truncated为真。
         done = [payload for name, payload in events if name == "done"][0]  # 将完成状态设为从事件集合中提取的各项中对应的项。
+        assert done["answer"] == "partial"  # 检查中途失败时仍会交付之前的片段。
         assert done["truncated"] is True  # 确认完成状态中的截断标记为真。
 
     def test_retrieval_failure_is_reported_without_tokens(self):  # 验证检索失败时报告错误并跳过生成。

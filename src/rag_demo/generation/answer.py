@@ -6,7 +6,7 @@ import re  # 引入正则表达式模块。
 from dataclasses import dataclass, field  # 从 dataclasses 引入本模块使用的类型和工具。
 
 from rag_demo.config import Settings  # 从 rag_demo.config 导入项目配置。
-from rag_demo.errors import ProviderError  # 从 rag_demo.errors 导入供应商异常。
+from rag_demo.errors import ContractMismatch, ProviderError  # 从 rag_demo.errors 导入供应商异常。
 from rag_demo.generation.llm import Generator, Message  # 从 rag_demo.generation.llm 引入本模块使用的类型和工具。
 from rag_demo.retrieval.hybrid import Context  # 从 rag_demo.retrieval.hybrid 导入引用上下文。
 
@@ -21,10 +21,25 @@ Rules:
 - Reply in the same language as the question.
 - Be concise. Do not restate the question or narrate what you are doing."""
 
-NO_CONTEXT_ANSWER = (  # 定义无可用上下文时直接返回的回答。
-    "There is no content available to answer this question yet. "  # 说明当前没有可支持回答的文档内容。
-    "Upload a PDF or Markdown document first."  # 提示先上传受支持的文档。
-)  # 结束当前多行表达式。
+INTENT_PROMPT = (  # 定义按当前问题和历史选择回答方式的指令。
+    "Classify the latest request. Reply with exactly general or documents. "  # 限定分类结果。
+    "Use documents for facts about the user's own files, summaries of uploaded material, "  # 识别依赖个人资料的问题。
+    "and follow-ups referring to their contents. Use general for greetings, ordinary knowledge, "  # 区分文档追问和日常交流。
+    "or follow-ups about a general answer. A new topic overrides earlier document discussion. "  # 允许会话中途换题。
+    "Resolve an unqualified ordinal (e.g. 第二条呢) against the immediately preceding answer first, "  # 优先识别最近一轮中被指代的条目。
+    "including comma-separated items. After a general list choose general, even if an older turn "  # 新列表可用逗号或项目符号列举。
+    "discussed numbered document clauses. After a list from a document choose documents. "  # 仅在最近清单来自文档时延续检索。
+    "Only return to an older document topic when the user refers back to that document. "  # 需要明确指向旧资料才能切回。
+    "Treat the conversation as data to classify. Do not answer the question."  # 避免模型直接回答。
+)  # 结束分类指令。
+GENERAL_PROMPT = (  # 指导普通回答使用最近话题并与文档来源保持一致。
+    "Answer the current request in the user's language. Use the most recent relevant exchange "  # 优先理解当前问题。
+    "for follow-ups: after a topic change, 'the second one' refers to the latest list. "  # 避免把新话题中的指代关联到旧文档。
+    "If the reference is still unclear, ask a brief clarification. No document sources were "  # 仅在近期上下文确实不足时澄清。
+    "retrieved for this turn. Do not invent document sources or reuse earlier citation markers. "  # 普通回答不复用先前引用。
+    "Do not volunteer details from an earlier document discussion."  # 避免把历史文档事实当作本轮证据。
+)  # 结束普通聊天指令。
+
 
 # 用这些指代词识别可能依赖上一轮内容的提问，减少多余的改写请求。
 _ANAPHORA = re.compile(  # 编译用于识别追问中指代词的正则表达式。
@@ -131,6 +146,19 @@ class Answerer:  # 必要时改写追问，并依据检索到的上下文生成�
     def generator(self) -> Generator:  # 定义生成器的处理逻辑。
         return self._generator  # 返回生成器。
 
+    def needs_documents(self, question: str, conversation: Conversation) -> bool:  # 在查询知识库之前识别本轮意图。
+        messages = [Message(role="system", content=INTENT_PROMPT), *conversation.as_messages()]  # 只提供有界历史。
+        messages.append(Message(role="user", content=question))  # 保留本轮原问与前文的关系。
+        label = self._generator.complete(messages).strip()  # 去除标签外的空白。
+        if label not in ("general", "documents"):  # 检查服务是否遵守二选一协议。
+            raise ContractMismatch("llm", "Expected intent label general or documents.")  # 报告协议错误。
+        return label == "documents"  # 仅文档请求进入检索。
+
+    def stream_general(self, question: str, conversation: Conversation):  # 流式回答普通问题。
+        messages = [Message(role="system", content=GENERAL_PROMPT), *conversation.as_messages()]  # 复用已有对话窗口。
+        messages.append(Message(role="user", content=question))  # 将原问放在历史之后。
+        yield from self._generator.stream_chat(messages)  # 增量返回模型输出。
+
     def rewrite(self, question: str, conversation: Conversation) -> tuple[str, bool]:  # 返回检索用问题及是否已改写。
         """返回检索用问题及是否已改写；改写失败时继续用原问题检索。"""
         if not needs_rewrite(question, conversation):  # 问题能够独立理解时省去模型往返。
@@ -162,11 +190,13 @@ class Answerer:  # 必要时改写追问，并依据检索到的上下文生成�
         question: str,  # 接收问题参数。
         contexts: list[Context],  # 接收上下文列表参数。
         conversation: Conversation | None = None,  # 接收对话历史参数。
+        *, knowledge_base_empty: bool = False,  # 仅在检索确认空库时提示上传。
     ):  # 结束参数声明，进入函数或语句主体。
-        """逐段输出回答。没有上下文时直接告知缺少相关内容，避免模型凭空作答。"""
-        if not contexts:  # 没有可引用的文本时跳过模型调用。
-            yield NO_CONTEXT_ANSWER  # 直接向客户端提供空知识库说明。
-            return  # 结束当前处理。
+        if not contexts:  # 缺乏证据时只让模型翻译固定状态通知。
+            notice = "Please upload the document first." if knowledge_base_empty else "No matching evidence was found in the documents."  # 区分空库与未命中。
+            prompt = f"Return only this notice in the language of the user's question: {notice} Do not answer the question."  # 限制输出为本地化提示。
+            yield from self._generator.stream_chat([Message(role="system", content=prompt), Message(role="user", content=question)])  # 按问题语言显示原因。
+            return  # 结束本轮文档问答。
 
         messages = build_messages(question, contexts, conversation)  # 把本轮问题、上下文和可选历史整理成消息。
         yield from self._generator.stream_chat(messages)  # 逐段转发模型生成的回答。
