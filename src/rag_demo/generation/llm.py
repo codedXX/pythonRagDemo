@@ -132,6 +132,8 @@ class Generator:  # 通过聊天补全接口读取流式或完整回答。
                             emitted = True  # 记住回答已经开始输出，避免中途重试造成重复。
                             yield piece  # 立即交付增量文本。
                 return  # 结束当前处理。
+            except httpx.RequestError as exc:  # 将分类或生成期间的连接中断转换为供应商异常。
+                raise Unavailable("llm", f"Connection to the generation service failed ({type(exc).__name__}).") from exc  # 让接口能报告连接问题。
             except TransientFailure:  # 捕获暂时性故障。
                 # 只在尚未输出文本时重试，防止用户收到重复片段。
                 if emitted or attempt == attempts - 1:  # 已经输出部分回答或耗尽尝试次数时，保留原异常。

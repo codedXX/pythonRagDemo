@@ -5,9 +5,8 @@ from __future__ import annotations  # 延后解析类型注解，允许引用尚
 import pytest  # 引入测试框架。
 
 from rag_demo.config import Settings  # 从 rag_demo.config 导入项目配置。
-from rag_demo.errors import ConfigurationIssue  # 从 rag_demo.errors 导入供应商配置异常。
+from rag_demo.errors import ConfigurationIssue, ContractMismatch  # 从 rag_demo.errors 导入供应商配置异常。
 from rag_demo.generation.answer import (  # 从 rag_demo.generation.answer 引入本模块使用的类型和工具。
-    NO_CONTEXT_ANSWER,  # 导入缺少上下文时的提示。
     Answerer,  # 导入问答服务。
     Conversation,  # 导入对话历史。
     Turn,  # 导入一轮问答。
@@ -178,14 +177,34 @@ class TestAnswerer:  # 定义 TestAnswerer 类型。
         assert "grounded" in text  # 确认“grounded”包含在文本。
         assert any("the passage" in m.content for m in generator.calls[0])  # 确认至少一项满足“m的内容包含“the passage””。
 
-    def test_empty_contexts_short_circuit_without_calling_model(self):  # 验证没有上下文时直接返回提示并跳过模型调用。
-        generator = FakeGenerator()  # 将生成器设为模拟生成器的结果。
-        answerer = Answerer(_settings(), generator)  # 将问答服务设为问答服务的结果。
+    @pytest.mark.parametrize("label", ["general", "documents"])  # 覆盖两种合法的路由结果。
+    def test_intent_uses_bounded_history(self, label):  # 相同的追问需要依据前文分类。
+        generator = FakeGenerator(rewrite=label)  # 返回配置的分类标签。
+        previous = "解释两个概念" if label == "general" else "总结合同条款"  # 构造普通列表或文档清单。
+        history = Conversation(max_turns=1)  # 只允许保留最近一轮。
+        history.append("旧问题", "旧回答")  # 插入应被丢弃的内容。
+        history.append(previous, "第一条、第二条")  # 提供当前指代对象。
+        assert Answerer(_settings(), generator).needs_documents("第二条呢", history) == (label == "documents")  # 核实各标签的处理方式。
+        assert [m.content for m in generator.calls[0][1:]] == [previous, "第一条、第二条", "第二条呢"]  # 核实有界历史顺序与原问。
 
-        text = answerer.answer("q", [])  # 将文本设为回答的结果。
+    def test_invalid_intent_is_reported(self):  # 拒绝协议外的模型输出。
+        with pytest.raises(ContractMismatch, match="intent label"):  # 验证可诊断的错误类型。
+            Answerer(_settings(), FakeGenerator(rewrite="maybe")).needs_documents("你好", Conversation())  # 触发非法分类。
 
-        assert text == NO_CONTEXT_ANSWER  # 确认文本等于缺少上下文时的提示。
-        assert generator.calls == []  # 确认调用记录等于空列表。
+    def test_general_stream_after_document_turn(self):  # 普通聊天可接在带引用的回答之后。
+        generator = FakeGenerator(answer="你好 朋友")  # 模拟两个流式片段。
+        history = Conversation(turns=[Turn("总结合同", "两条规定 [1]")])  # 保留之前的文档问答。
+        assert list(Answerer(_settings(), generator).stream_general("你好", history)) == ["你好 ", "朋友 "]  # 验证原样流式转发。
+        assert [m.content for m in generator.calls[0][1:]] == ["总结合同", "两条规定 [1]", "你好"]  # 保留原问和有序历史。
+        assert "Do not invent document sources" in generator.calls[0][0].content  # 普通回答不可虚构引用。
+
+    @pytest.mark.parametrize("empty,question,notice", [(True, "总结文件", "Please upload"), (False, "What is the deadline?", "No matching evidence")])  # 验证不同语言和证据状态。
+    def test_missing_evidence_is_localized(self, empty, question, notice):  # 确保模型仅收到待翻译的通知及语言样本。
+        generator = FakeGenerator(answer="notice")  # 记录提交给生成模型的完整消息。
+        list(Answerer(_settings(), generator).stream_answer(question, [], knowledge_base_empty=empty))  # 请求缺少证据的提示。
+        system, user = generator.calls[0]  # 提取实际发送的消息。
+        assert notice in system.content and "language of the user's question" in system.content  # 要求翻译正确的状态通知。
+        assert user.content == question  # 传递原问题以识别语言。
 
     def test_rewrite_is_skipped_for_first_turn(self):  # 验证生成器在首轮跳过改写。
         generator = FakeGenerator()  # 将生成器设为模拟生成器的结果。

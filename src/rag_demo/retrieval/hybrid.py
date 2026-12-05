@@ -73,8 +73,9 @@ class RetrievalOutcome:  # 汇总一次检索的上下文、各阶段候选和�
     sparse: list[Candidate] = field(default_factory=list)  # 设置关键词召回字段的默认值。
     fused: list[Candidate] = field(default_factory=list)  # 设置融合结果字段的默认值。
     reranked: list[Candidate] = field(default_factory=list)  # 设置重排结果字段的默认值。
-    rerank_applied: bool = True  # 设置是否采用重排字段的默认值。
+    rerank_applied: bool = False  # 尚未调用重排服务时标记为未重排。
     rerank_error: str | None = None  # 设置重排失败原因字段的默认值。
+    knowledge_base_empty: bool = False  # 仅在确认没有可供查询的内容时置真。
 
     @property  # 允许调用方像读取属性一样取得计算结果。
     def empty(self) -> bool:  # 判断是否缺少可供回答的上下文。
@@ -343,11 +344,13 @@ class HybridRetriever:  # 执行双路召回、排名融合、重排与父块扩
 
         # 未上传文档时直接返回空结果，省去无匹配可能的向量调用。
         if self._lexical.size == 0:  # 关键词索引为空时先判断是否确为空库。
-            if self._store_stats_are_empty():  # 只有持久化存储也为空时才直接返回。
+            if self._store.collection_stats()[self._store.child_name] == 0:  # 只有持久化存储也为空时才直接返回。
+                outcome.knowledge_base_empty = True  # 统计或重建确认当前没有可查询的子块。
                 return outcome  # 返回处理结果。
             # 存储有数据但关键词索引为空时重建索引，避免把索引过期误报为空库。
             self.rebuild_lexical_index()  # 从存储中的有效子块恢复过期的关键词索引。
             if self._lexical.size == 0:  # 当self._lexical.size等于0时进入此分支。
+                outcome.knowledge_base_empty = True  # 统计或重建确认当前没有可查询的子块。
                 return outcome  # 返回处理结果。
 
         outcome.dense = self._dense(query)  # 执行向量召回并保留原始候选。
@@ -369,12 +372,3 @@ class HybridRetriever:  # 执行双路召回、排名融合、重排与父块扩
         rows = self._store.all_active_children()  # 将记录列表设为读取有效子块的结果。
         self._lexical.rebuild(rows)  # 重建关键词索引。
         return self._lexical.size  # 返回self._lexical.size。
-
-    def _store_stats_are_empty(self) -> bool:  # 判断存储中是否确实没有有效子块。
-        """判断存储中是否确实没有有效子块；查询失败时允许调用方尝试同步索引。"""
-        try:  # 在此捕获后续操作可能产生的异常。
-            stats = self._store.collection_stats()  # 将统计信息设为统计集合记录的结果。
-        except Exception:  # 捕获通用异常。
-            return False  # 返回假。
-        child_count = stats.get(self._store.child_name, -1)  # 将子块数设为统计信息中的对应值。
-        return child_count == 0  # 返回子块数等于0。
