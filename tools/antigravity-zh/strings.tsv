@@ -1,0 +1,175 @@
+Home	主页
+Projects	项目
+Project	项目
+Workspaces	工作区
+Workspace	工作区
+New Window	新建窗口
+New Conversation	新建对话
+New conversation	新建对话
+Conversation History	对话历史
+Conversations	对话
+History	历史记录
+Open Folder	打开文件夹
+Add Folder	添加文件夹
+New project	新建项目
+Create New Project	创建新项目
+New workspace	新建工作区
+Add Workspace	添加工作区
+Display Options	显示选项
+Automations	自动化
+Customizations	自定义
+Marketplace	插件市场
+Installed	已安装
+Plugins	插件
+Skills	技能
+Rules	规则
+Agents	智能体
+Models	模型
+Environments	环境
+Environment	环境
+Account	账户
+Application	应用
+Appearance	外观
+General	通用
+Browser	浏览器
+Developer	开发者
+Running	运行中
+Shortcuts	快捷键
+Notifications	通知
+Settings	设置
+Project Settings	项目设置
+Global Settings	全局设置
+Open Settings	打开设置
+Search settings	搜索设置
+Search settings...	搜索设置…
+Interface Layout	界面布局
+Advanced Settings	高级设置
+Permissions	权限
+Global Permissions	全局权限
+Chat	对话
+Input Box	输入框
+Files	文件
+Terminal	终端
+Overview	概览
+Review	审阅
+Open	打开
+Save	保存
+Cancel	取消
+Close	关闭
+Done	完成
+Delete	删除
+Rename	重命名
+Edit	编辑
+Copy	复制
+Paste	粘贴
+Search	搜索
+Filter	筛选
+Add	添加
+Remove	移除
+Install	安装
+Uninstall	卸载
+Enable	启用
+Disable	停用
+Continue	继续
+Next	下一步
+Back	上一步
+Skip	跳过
+Dismiss	关闭
+Retry	重试
+Manage	管理
+Refresh	刷新
+Default	默认
+Get started	开始使用
+Get Started	开始使用
+Sign in	登录
+Log in	登录
+Sign out	退出登录
+Continue with Google	使用 Google 继续
+Continue with Google Cloud	使用 Google Cloud 继续
+Close Tab	关闭标签页
+Split Terminal	拆分终端
+Go Back	后退
+Go Forward	前进
+Code Search	代码搜索
+Keyboard Shortcuts	键盘快捷键
+Open Keyboard Shortcuts	打开键盘快捷键
+Give Feedback	提供反馈
+Help	帮助
+Conversation steps	对话步骤
+Custom context menus	自定义右键菜单
+Screen reader mode	屏幕阅读器模式
+Conversation width	对话宽度
+Terminal placement	终端位置
+Markdown artifact width	Markdown 产物宽度
+Context and quota indicator	上下文和配额指示器
+Open links in	链接打开位置
+Download location	下载位置
+Enable browser agent	启用浏览器智能体
+Browser JavaScript execution policy	浏览器 JavaScript 执行策略
+Hide name and email	隐藏姓名和邮箱
+Prevent sleep	阻止电脑休眠
+Keep in menu bar	保留在菜单栏
+Automatic check for updates	自动检查更新
+Enable Remote Control	启用远程控制
+Nickname	昵称
+Enable sounds for agent	启用智能体提示音
+Enable notifications for agent	启用智能体通知
+Choose how much detail is shown during a conversation.	选择对话中显示的步骤详略。
+Replace the default browser right-click menu with quick actions.	将浏览器默认右键菜单替换为快捷操作。
+Optimize the interface and terminal output for screen readers.	为屏幕阅读器优化界面和终端输出。
+Configure the maximum width of the conversation panel.	设置对话面板的最大宽度。
+Choose where terminal sessions appear.	选择终端会话的显示位置。
+Configure the default width of markdown artifacts.	设置 Markdown 产物的默认宽度。
+Show how full the context window is next to the send button. Click it for a breakdown and to see your model quota.	在发送按钮旁显示上下文用量。点击可查看明细和模型配额。
+Choose where links open by default when clicked.	选择点击链接时的默认打开位置。
+Controls whether the agent can run custom JavaScript to automate complex browser actions.	控制智能体能否运行自定义 JavaScript 来自动执行复杂的浏览器操作。
+Hide your name, email, and profile photo from the greeting, settings, and feedback screens.	在问候语、设置和反馈界面中隐藏姓名、邮箱和头像。
+Prevent the computer from sleeping while the app is running.	应用运行期间阻止电脑休眠。
+Keep the app accessible from the menu bar and running in the background when all windows are closed.	关闭所有窗口后，应用会在后台继续运行，可从菜单栏打开。
+Automatically prompt you to restart the app when a new update is available. When disabled, you can check for updates manually from the app menu.	有可用更新时提示重启应用。关闭后仍可从应用菜单手动检查更新。
+Manage your conversations from the companion website.	在配套网站上管理对话。
+A nickname for identifying this application in the companion website. Changing this will restart the connection.	在配套网站上标识此应用的昵称。更改后将重新连接。
+Idle	空闲
+Active	进行中
+Unread	未读
+Sidebar	侧栏
+Customize Sidebar	自定义侧栏
+Add context	添加上下文
+Toggle Sidebar	展开或收起侧栏
+Archive conversation	归档对话
+More options	更多选项
+More actions	更多操作
+Search Conversations	搜索对话
+Message input	消息输入框
+Record voice memo	录制语音备忘
+Start Voice mode	启动语音模式
+Show All	显示全部
+Not in Project	项目之外
+Advanced	高级
+This computer	此电脑
+Remote	远程
+Learn more	了解详情
+Queued messages	消息排队
+Configure when follow-up messages are sent.	选择何时发送后续消息。
+Keyboard shortcuts	键盘快捷键
+Send message	发送消息
+Choose which key sends a message in the chat composer.	选择在输入框中发送消息的快捷键。
+Queue until after the current turn.	等待当前轮次结束后发送。
+Send after the current tool call.	当前工具调用结束后发送。
+Voice mode	语音模式
+Voice	声音
+Not set	未设置
+Change	更改
+Microphone	麦克风
+System default	系统默认
+Input device for voice mode and dictation.	用于语音模式和听写的输入设备。
+Volume	音量
+Voice volume	语音音量
+Configure agent execution, queued message delivery, and permissions.	设置智能体的运行方式、消息发送时机和权限。
+Controls the actions the agent can take.	控制智能体可以执行的操作。
+Controls permissions for remote conversations.	设置远程对话的权限。
+Optimized for you	按你的习惯使用
+Built to help, not hurt	安全防护
+You are in control	由你掌控
+Stay up to date.	接收最新消息。
+A few things to know, and a couple settings to review.	开始前，请了解以下事项并确认设置。
