@@ -104,7 +104,7 @@ class TestStructuralPreference:  # 定义 TestStructuralPreference 类型。
 
         assert result.parents[0].breadcrumb == "Chapter One"  # 确认标题路径等于“Chapter One”。
 
-    def test_nested_headings_form_a_path(self):  # 验证嵌套标题构成层级路径。
+    def test_nested_headings_form_a_path(self):  # 验证嵌套标题构成层级路径且不产出纯标题孤立块。
         document = _document(  # 将文档设为文档的结果。
             _segment("# Top", SegmentKind.HEADING, depth=1, path=("Top",)),  # 为结构片段提供输入。
             _segment("## Sub", SegmentKind.HEADING, depth=2, path=("Top", "Sub")),  # 为结构片段提供输入。
@@ -113,8 +113,10 @@ class TestStructuralPreference:  # 定义 TestStructuralPreference 类型。
 
         result = _chunker().chunk(document, "doc1")  # 将结果设为片段的结果。
 
-        breadcrumbs = [p.breadcrumb for p in result.parents]  # 将breadcrumbs设为从父块列表中提取的各项。
-        assert any(b == "Top > Sub" for b in breadcrumbs)  # 确认至少一项满足“文档长度归一化系数等于“Top > Sub””。
+        assert len(result.parents) == 1  # 外层纯标题组被过滤，仅保留含正文的父块。
+        assert result.parents[0].breadcrumb == "Top > Sub"  # 确认正文父块继承完整嵌套标题路径。
+        assert all(p.text.strip() != "# Top" for p in result.parents)  # 确认没有仅含外层标题的父块。
+        assert all(c.text.strip() != "# Top" for c in result.children)  # 确认没有仅含外层标题的子块。
 
     def test_children_inherit_the_breadcrumb(self):  # 确认子块携带重排所需的标题路径。
         """确认子块携带重排所需的标题路径。"""
@@ -200,58 +202,261 @@ class TestSemanticFallback:  # 定义 TestSemanticFallback 类型。
 
         chunker.chunk(document, "doc1")  # 此调用应正常完成。
 
-    def test_semantic_detection_splits_oversized_text(self):  # 验证过长文本可按语义边界拆分。
-        class FakeEmbedder:  # 构造两个差异明显的话题，验证能找出切分边界。
+    def test_semantic_detection_splits_oversized_text(self):  # 验证过长文本真正调用向量服务并按话题边界拆分。
+        class FakeEmbedder:  # 构造两个差异明显的话题并统计调用次数。
             """构造两个差异明显的话题，验证能找出切分边界。"""
 
+            def __init__(self) -> None:  # 初始化调用计数与输入记录。
+                self.calls = 0  # 记录向量接口被调用的次数。
+                self.last_batch_size = 0  # 记录最近一次提交的窗口数量。
+
             def embed_texts(self, texts):  # 定义批量生成文本向量的处理逻辑。
+                self.calls += 1  # 累计向量接口调用次数。
+                self.last_batch_size = len(texts)  # 记录本批次编码的单元数。
                 vectors = []  # 初始化向量列表为空列表。
                 for text in texts:  # 遍历待编码文本，逐项取得文本。
-                    if "cats" in text or "feline" in text:  # 当“cats”包含在文本或“feline”包含在文本时进入此分支。
-                        vectors.append([1.0, 0.0, 0.0])  # 将列表加入向量列表。
-                    else:  # 处理其余情况。
-                        vectors.append([0.0, 1.0, 0.0])  # 将列表加入向量列表。
+                    if "cats" in text or "feline" in text:  # 属于猫科话题的文本映射到第一维。
+                        vectors.append([1.0, 0.0, 0.0])  # 将猫科话题向量加入列表。
+                    else:  # 其余话题映射到第二维。
+                        vectors.append([0.0, 1.0, 0.0])  # 将汽车话题向量加入列表。
                 return vectors  # 返回向量列表。
 
-        chunker = Chunker(  # 将分块器设为分块器的结果。
-            ChunkingSettings(  # 为切块配置提供输入。
+        embedder = FakeEmbedder()  # 创建带统计功能的模拟向量服务。
+        chunker = Chunker(  # 构造开启语义切分的分块器。
+            ChunkingSettings(  # 传入超限切块测试参数。
                 parent_target_chars=200,  # 传入父块目标字符数参数。
                 parent_max_chars=200,  # 传入父块字符上限参数。
                 child_target_chars=80,  # 传入子块目标字符数参数。
                 child_overlap_chars=10,  # 传入相邻子块重叠字符数参数。
-                semantic_enabled=True,  # 传入语义切分开关参数。
+                semantic_enabled=True,  # 开启语义切分开关。
                 semantic_break_percentile=50,  # 传入语义距离切分百分位参数。
-            ),  # 结束当前多行表达式。
-            embedder=FakeEmbedder(),  # 传入向量服务参数。
-        )  # 结束当前多行表达式。
-        text = " ".join(["cats are feline animals."] * 6 + ["cars burn petrol."] * 6)  # 将文本设为拼接后的列表乘以6加上列表乘以6。
-        document = _document(_segment(text))  # 将文档设为文档的结果。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入模拟向量服务。
+        )  # 结束分块器构造。
+        text = " ".join(["cats are feline animals."] * 6 + ["cars burn petrol."] * 6)  # 构造跨两类话题的超长单段文本。
+        document = _document(_segment(text))  # 组装单段测试文档。
 
-        result = chunker.chunk(document, "doc1")  # 将结果设为片段的结果。
+        result = chunker.chunk(document, "doc1")  # 执行文档切分。
 
-        assert len(result.parents) >= 2  # 确认结果的父块列表的数量不小于2。
+        assert embedder.calls == 1  # 确认向量服务确实被一次性批量调用。
+        assert embedder.last_batch_size < 12  # 确认窗口聚合减少了待编码单元数量。
+        assert len(result.parents) == 2  # 确认恰好在话题边界处切为两个父块。
+        assert "cats" in result.parents[0].text and "cars" not in result.parents[0].text  # 确认第一父块只含猫科话题。
+        assert "cars" in result.parents[1].text and "cats" not in result.parents[1].text  # 确认第二父块只含汽车话题。
 
     def test_failing_embedder_falls_back_to_structure(self):  # 验证向量服务失败后退回结构切分。
-        class Broken:  # 定义 Broken 类型。
+        class Broken:  # 模拟抛出异常的向量服务并记录调用次数。
+            def __init__(self) -> None:  # 初始化调用计数器。
+                self.calls = 0  # 记录触发向量调用的次数。
+
             def embed_texts(self, texts):  # 定义批量生成文本向量的处理逻辑。
+                self.calls += 1  # 累计调用次数以确认确实尝试过语义切分。
                 raise RuntimeError("provider down")  # 向上抛出运行时错误。
 
-        chunker = Chunker(  # 将分块器设为分块器的结果。
-            ChunkingSettings(  # 为切块配置提供输入。
+        broken = Broken()  # 创建故障向量服务实例。
+        chunker = Chunker(  # 构造开启语义切分的分块器。
+            ChunkingSettings(  # 传入测试配置。
                 parent_target_chars=200,  # 传入父块目标字符数参数。
                 parent_max_chars=200,  # 传入父块字符上限参数。
                 child_target_chars=80,  # 传入子块目标字符数参数。
                 child_overlap_chars=10,  # 传入相邻子块重叠字符数参数。
-                semantic_enabled=True,  # 传入语义切分开关参数。
-            ),  # 结束当前多行表达式。
-            embedder=Broken(),  # 传入向量服务参数。
-        )  # 结束当前多行表达式。
-        document = _document(_segment("Sentence about something. " * 40))  # 将文档设为文档的结果。
+                semantic_enabled=True,  # 开启语义切分开关。
+            ),  # 结束配置构造。
+            embedder=broken,  # 注入故障向量服务。
+        )  # 结束分块器构造。
+        document = _document(_segment("Sentence about something. " * 40))  # 构造超限测试文档。
 
-        result = chunker.chunk(document, "doc1")  # 将结果设为片段的结果。
+        result = chunker.chunk(document, "doc1")  # 执行文档切分。
 
-        # 向量服务发生故障后仍应通过结构切分完成处理。
-        assert result.parents  # 确认父块列表有效。
+        assert broken.calls == 1  # 确认确实进入语义路径并捕获了向量异常。
+        assert result.parents  # 确认回退结构切分后仍产出有效父块。
+        assert all(len(p.text) <= 200 for p in result.parents)  # 确认回退后的所有父块均不超上限。
+
+    def test_headingless_multi_paragraph_group_splits_at_topic_boundary(self):  # 验证无标题多段文档（如 PDF）在话题转换处切分父块。
+        class TopicEmbedder:  # 为检索和数据库两类中文话题返回正交向量。
+            def __init__(self) -> None:  # 初始化调用计数。
+                self.calls = 0  # 记录调用次数。
+
+            def embed_texts(self, texts):  # 按关键词返回正交话题向量。
+                self.calls += 1  # 累计调用次数。
+                return [[1.0, 0.0] if "猫咪" in t else [0.0, 1.0] for t in texts]  # 区分两个独立话题。
+
+        embedder = TopicEmbedder()  # 创建话题模拟向量服务。
+        chunker = Chunker(  # 构造模拟 PDF 参数的分块器。
+            ChunkingSettings(  # 设置父块上限大于单段但小于整组总长。
+                parent_target_chars=400,  # 设置目标长度。
+                parent_max_chars=500,  # 设置硬上限为五百字符。
+                child_target_chars=150,  # 设置子块目标长度。
+                child_overlap_chars=30,  # 设置子块重叠长度。
+                semantic_enabled=True,  # 开启语义切分。
+                semantic_break_percentile=80,  # 设置高分位切分阈值。
+                semantic_window_chars=120,  # 设置语义窗口长度。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入模拟向量服务。
+        )  # 结束分块器构造。
+        p1 = "猫咪喜欢在窗台晒太阳。猫咪每天都会仔细舔毛清洁自己。猫咪在夜晚的视力非常敏锐。" * 3  # 构造第一页约百余字猫科段落。
+        p2 = "猫咪对移动的小物体格外好奇。猫咪开心时会发出轻柔的呼噜声。猫咪擅长轻巧地跳跃。" * 3  # 构造第二页约百余字猫科段落。
+        p3 = "汽车发动机通过燃烧燃料输出动力。汽车底盘决定了高速行驶时的稳定性。汽车制动系统保障行车安全。" * 3  # 构造第三页汽车段落。
+        p4 = "汽车轮胎需要定期检查胎压与磨损。汽车变速箱协调转速与扭矩输出。汽车保养能显著延长使用寿命。" * 3  # 构造第四页汽车段落。
+        document = _document(  # 构造无标题的多页段落文档。
+            _segment(p1, page=1),  # 放入第 1 页猫科段。
+            _segment(p2, page=2),  # 放入第 2 页猫科段。
+            _segment(p3, page=3),  # 放入第 3 页汽车段。
+            _segment(p4, page=4),  # 放入第 4 页汽车段。
+            name="guide.pdf",  # 模拟 PDF 文件名。
+        )  # 结束文档构造。
+
+        result = chunker.chunk(document, "pdf1")  # 执行分块。
+
+        assert embedder.calls == 1  # 整组只做一次批量向量化。
+        assert len(result.parents) == 2  # 在猫科与汽车交界处切成两个父块。
+        assert "猫咪" in result.parents[0].text and "汽车" not in result.parents[0].text  # 首父块完全属于猫科话题。
+        assert "汽车" in result.parents[1].text and "猫咪" not in result.parents[1].text  # 次父块完全属于汽车话题。
+        assert "。 " not in result.parents[0].text  # 中文句号后不插入多余空格。
+        assert result.parents[0].page_start == 1  # 首父块记录第 1 页。
+        assert result.parents[1].page_start == 3  # 次父块准确记录第 3 页而非首页。
+
+    def test_single_oversized_chinese_segment_splits_semantically_without_hard_cut(self):  # 验证超长中文单段真正走语义切分且无中文硬截断。
+        class ChineseTopicEmbedder:  # 区分天气与美食两类中文话题。
+            def __init__(self) -> None:  # 初始化调用次数。
+                self.calls = 0  # 记录调用次数。
+
+            def embed_texts(self, texts):  # 按主题生成正交向量。
+                self.calls += 1  # 累计调用次数。
+                return [[1.0, 0.0] if "天气" in t else [0.0, 1.0] for t in texts]  # 返回两类正交向量。
+
+        embedder = ChineseTopicEmbedder()  # 创建中文话题向量服务。
+        chunker = Chunker(  # 构造开启语义切分的分块器。
+            ChunkingSettings(  # 传入较小上限以触发单段语义拆分。
+                parent_target_chars=240,  # 设置目标长度。
+                parent_max_chars=260,  # 设置上限为二百六十字符。
+                child_target_chars=100,  # 设置子块目标长度。
+                child_overlap_chars=20,  # 设置子块重叠长度。
+                semantic_enabled=True,  # 开启语义切分。
+                semantic_break_percentile=80,  # 设置距离分位。
+                semantic_window_chars=60,  # 设置句窗口长度。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入模拟向量服务。
+        )  # 结束分块器构造。
+        text = "今天北京天气晴朗微风和煦适合出门散步。" * 10 + "川菜讲究麻辣鲜香其中麻婆豆腐非常经典。" * 10  # 构造含两类话题的单段长中文。
+        document = _document(_segment(text))  # 构造单段文档。
+
+        result = chunker.chunk(document, "zh1")  # 执行文档切分。
+
+        assert embedder.calls == 1  # 确认超长中文单段没有被句切分短路。
+        assert len(result.parents) == 2  # 按两类话题拆为两个父块。
+        assert all(len(p.text) <= 260 for p in result.parents)  # 确认每个父块不超过上限。
+        assert all(p.text.endswith("。") for p in result.parents)  # 确认均在完整中文句末结束而非硬截断。
+        assert all("。 " not in p.text for p in result.parents)  # 确认中文句间未插入空格。
+
+    def test_uniform_distances_and_oversized_single_topic_split_recursively(self):  # 验证全等距离不逐句切碎，且超限话题按最大距离递归二分。
+        class UniformEmbedder:  # 为所有单元返回完全相同的向量。
+            def __init__(self) -> None:  # 初始化调用次数。
+                self.calls = 0  # 记录调用次数。
+
+            def embed_texts(self, texts):  # 返回全一向量使所有相邻距离为零。
+                self.calls += 1  # 累计调用次数。
+                return [[1.0, 0.0] for _ in texts]  # 每个单元返回相同向量。
+
+        embedder = UniformEmbedder()  # 创建全等向量服务。
+        chunker = Chunker(  # 构造开启语义切分的分块器。
+            ChunkingSettings(  # 设置测试参数。
+                parent_target_chars=200,  # 设置目标长度。
+                parent_max_chars=240,  # 设置上限。
+                child_target_chars=80,  # 设置子块长度。
+                child_overlap_chars=15,  # 设置子块重叠。
+                semantic_enabled=True,  # 开启语义切分。
+                semantic_break_percentile=88,  # 设置分位阈值。
+                semantic_window_chars=60,  # 设置窗口大小。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入全等向量服务。
+        )  # 结束分块器构造。
+        text = "这是一个持续讨论相同主题的完整句子。" * 25  # 构造超过上限的单一主题长文本。
+        document = _document(_segment(text))  # 组装文档。
+
+        result = chunker.chunk(document, "u1")  # 执行分块。
+
+        assert embedder.calls == 1  # 确认只调用一次向量服务。
+        assert 2 <= len(result.parents) <= 4  # 确认通过均衡二分得到合理父块数而非逐句切碎。
+        assert all(len(p.text) <= 240 for p in result.parents)  # 确认全部父块合规。
+        assert all(p.text.endswith("。") for p in result.parents)  # 确认无中文硬截断。
+
+    def test_fenced_code_and_pipe_table_are_protected_in_semantic_splitting(self):  # 验证围栏代码和管道表格在语义切分中保持完整。
+        class SpyEmbedder:  # 记录参与语义编码的单元文本并返回区分向量。
+            def __init__(self) -> None:  # 初始化记录字段。
+                self.seen_units: list[str] = []  # 保存提交向量化的单元正文。
+
+            def embed_texts(self, texts):  # 记录单元并返回向量。
+                self.seen_units = list(texts)  # 留存本次编码的所有单元。
+                return [[1.0, 0.0] if "配置" in t else [0.0, 1.0] for t in texts]  # 按关键词生成向量。
+
+        code_block = "```python\ndef check():\n    a = 'one. two; three!'\n    return a\n```"  # 构造内含句末标点的围栏代码块。
+        table_block = "| 参数 | 默认值 |\n| --- | --- |\n| timeout | 30s. 必填。 |\n| retry | 3次。 |"  # 构造内含句号的管道表格。
+        prose_a = "这是配置说明正文。它详细解释了初始化步骤。请务必按顺序核对每一项配置参数。" * 4  # 构造前段说明正文。
+        prose_b = "这是运维监控说明。系统会定期上报运行指标。出现告警时需要立即排查服务日志。" * 4  # 构造后段监控正文。
+        embedder = SpyEmbedder()  # 创建带记录的向量服务。
+        chunker = Chunker(  # 构造开启语义切分的分块器。
+            ChunkingSettings(  # 传入适中上限以触发组级语义切分。
+                parent_target_chars=300,  # 设置目标长度。
+                parent_max_chars=360,  # 设置硬上限。
+                child_target_chars=120,  # 设置子块长度。
+                child_overlap_chars=20,  # 设置重叠长度。
+                semantic_enabled=True,  # 开启语义切分。
+                semantic_break_percentile=80,  # 设置分位阈值。
+                semantic_window_chars=90,  # 设置语义窗口大小。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入记录型向量服务。
+        )  # 结束分块器构造。
+        document = _document(  # 构造混排正文、代码块与表格的章节文档。
+            _segment("# 指南", SegmentKind.HEADING, depth=1, path=("指南",)),  # 章节标题。
+            _segment(prose_a, path=("指南",)),  # 前段正文。
+            _segment(code_block, path=("指南",)),  # 完整代码块片段。
+            _segment(table_block, path=("指南",)),  # 完整表格片段。
+            _segment(prose_b, path=("指南",)),  # 后段正文。
+        )  # 结束文档构造。
+
+        result = chunker.chunk(document, "md1")  # 执行文档切分。
+
+        assert code_block in embedder.seen_units  # 确认代码块作为单个整体单元未被按句号切开。
+        assert table_block in embedder.seen_units  # 确认管道表格作为单个整体单元未被按句号切开。
+        assert any(code_block in p.text for p in result.parents)  # 确认最终父块中完整保留围栏代码块。
+        assert any(table_block in p.text for p in result.parents)  # 确认最终父块中完整保留管道表格。
+        assert all(len(p.text) <= 360 for p in result.parents)  # 确认所有父块满足上限。
+
+    def test_short_tail_merge_respects_exact_joined_length(self):  # 验证短块合并计入分隔符长度，不会越界导致结果被丢弃。
+        class BoundaryEmbedder:  # 在三个区域间制造高语义距离以触发合并逻辑。
+            def __init__(self) -> None:  # 初始化调用计数。
+                self.calls = 0  # 记录调用次数。
+
+            def embed_texts(self, texts):  # 为每段生成不同方向向量。
+                self.calls += 1  # 累计调用次数。
+                return [[1.0, 0.0] if "甲" in t else ([0.0, 1.0] if "乙" in t else [0.5, 0.5]) for t in texts]  # 区分三个片段。
+
+        embedder = BoundaryEmbedder()  # 创建模拟向量服务。
+        chunker = Chunker(  # 构造精确测试边界的分块器。
+            ChunkingSettings(  # 设置较小上限测试合并边界。
+                parent_target_chars=180,  # 设置目标长度。
+                parent_max_chars=200,  # 设置硬上限为二百字符。
+                child_target_chars=80,  # 设置子块长度。
+                child_overlap_chars=10,  # 设置重叠长度。
+                semantic_enabled=True,  # 开启语义切分。
+                semantic_break_percentile=50,  # 设置分位阈值。
+                semantic_window_chars=50,  # 设置窗口大小。
+            ),  # 结束配置构造。
+            embedder=embedder,  # 注入向量服务。
+        )  # 结束分块器构造。
+        document = _document(  # 构造含极短尾部段落的文档。
+            _segment("甲主题详细说明内容。" * 14, page=1),  # 约 140 字符首段。
+            _segment("乙主题补充说明内容。" * 10, page=2),  # 约 100 字符中段。
+            _segment("丙短尾结论。", page=3),  # 极短尾部碎片。
+        )  # 结束文档构造。
+
+        result = chunker.chunk(document, "m1")  # 执行分块。
+
+        assert embedder.calls == 1  # 确认使用了语义切分。
+        assert all(len(p.text) <= 200 for p in result.parents)  # 确认合并后严格不超过上限。
+        assert result.parents[-1].text.endswith("丙短尾结论。")  # 确认极短尾段已向前并入末父块而非孤立。
+        assert len(result.parents[-1].text) > len("丙短尾结论。")  # 确认末尾父块包含前文与尾段。
 
 
 class TestChildSplitting:  # 定义 TestChildSplitting 类型。
@@ -273,6 +478,41 @@ class TestChildSplitting:  # 定义 TestChildSplitting 类型。
 
         assert len(result.children) == 1  # 确认结果的子块列表的数量等于1。
         assert result.children[0].text == "tiny"  # 确认文本等于“tiny”。
+
+    def test_child_overlap_aligns_to_complete_sentences(self):  # 验证多句父块切子块时重叠起点落在完整句子开头。
+        sentences = [f"第{i}句说明系统运行的核心规则与边界条件。" for i in range(1, 16)]  # 构造十五句完整中文句子。
+        document = _document(_segment("".join(sentences)))  # 构造中文测试文档。
+
+        result = _chunker(child_target_chars=90, child_overlap_chars=30).chunk(document, "doc1")  # 按目标与重叠参数切分。
+
+        assert len(result.children) >= 3  # 确认切出多个子块。
+        for child in result.children:  # 逐一检查每个子块的起止完整性。
+            assert child.text.startswith("第")  # 确认每个子块都从完整句子开头起步。
+            assert child.text.endswith("。")  # 确认每个子块都在完整句末结束。
+            assert len(child.text) <= 90  # 确认子块长度不超过目标上限。
+        for prev, curr in zip(result.children, result.children[1:], strict=False):  # 检查相邻子块之间存在整句重叠。
+            last_sentence = "第" + prev.text.rsplit("第", 1)[1]  # 提取前一块最后一句完整内容。
+            assert curr.text.startswith(last_sentence) or last_sentence in curr.text  # 确认后一块包含前一块的末尾完整句。
+
+    def test_multipage_pdf_preserves_accurate_parent_and_child_pages(self):  # 验证无标题多页 PDF 保留父块与子块的真实页码。
+        segments = [  # 构造跨越五页的无标题 PDF 段落。
+            _segment(f"第{page}页的正文记录了本页独有的实验参数与观测结果。" * 8, page=page)  # 每页约两百字。
+            for page in range(1, 6)  # 覆盖第 1 到第 5 页。
+        ]  # 完成多页片段列表。
+        document = _document(*segments, name="report.pdf")  # 组装多页 PDF 文档。
+
+        result = _chunker(parent_target_chars=350, parent_max_chars=500, child_target_chars=120, child_overlap_chars=25).chunk(  # 按跨页配置切分。
+            document, "pdf_pages"  # 传入测试文档标识。
+        )  # 结束切分调用。
+
+        parent_pages = [p.page_start for p in result.parents]  # 收集所有父块的起始页码。
+        child_pages = [c.page for c in result.children]  # 收集所有子块的页码。
+        assert parent_pages[0] == 1  # 首父块起于第 1 页。
+        assert max(parent_pages) > 1  # 后续父块页码递增，不再全部停留在第 1 页。
+        assert parent_pages == sorted(parent_pages)  # 父块页码按原文顺序单调非递减。
+        assert set(child_pages) == {1, 2, 3, 4, 5}  # 确认子块覆盖全部五个真实页码。
+        for child in result.children:  # 核对每个子块页码与其首句所写页号一致。
+            assert f"第{child.page}页" in child.text  # 确认子块页码精确匹配自身内容所在页。
 
 
 class TestHelpers:  # 定义 TestHelpers 类型。
